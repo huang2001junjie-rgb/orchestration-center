@@ -135,8 +135,8 @@ if command -v rsync &>/dev/null; then
         --exclude='.pytest_cache' \
         --exclude='.ruff_cache' \
         --exclude='.mypy_cache' \
-        --exclude='log/' \
-        --exclude='run/' \
+        --exclude='/log/' \
+        --exclude='/run/' \
         --exclude='*.log' \
         "$ROOT_DIR/" "$BUNDLE_DIR/"
 else
