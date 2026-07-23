@@ -94,7 +94,7 @@ echo -e "${YELLOW}Step 1: Verifying bundle...${NC}"
 if [ ! -f "${ROOT_DIR}/OFFLINE_BUNDLE_MANIFEST.txt" ]; then
     echo -e "${RED}Error: Not running from inside the offline bundle.${NC}"
     echo -e "       Expected to find OFFLINE_BUNDLE_MANIFEST.txt in project root."
-    echo -e "       Run this script from: orchestration-center-offline/scripts/install_offline.sh"
+    echo -e "       Run this script from: orchestration-center-offline/bin/install_offline.sh"
     exit 1
 fi
 
@@ -137,14 +137,28 @@ echo ""
 # ─── Check system Python ─────────────────────────────────────────────────────
 echo -e "${YELLOW}Step 2: Checking system Python...${NC}"
 
-if ! command -v python3 &>/dev/null; then
-    echo -e "${RED}Error: python3 not found on this machine.${NC}"
-    echo -e "       Need Python 3.11+ installed on the system."
+# Auto-detect Python 3.12+ — try common binary names in order of preference
+PYTHON_BIN=""
+for candidate in python3.13 python3.12 python3.11 python3; do
+    if command -v "$candidate" &>/dev/null; then
+        CAND_VERSION=$("$candidate" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null)
+        CAND_MAJOR=$(echo "$CAND_VERSION" | cut -d. -f1)
+        CAND_MINOR=$(echo "$CAND_VERSION" | cut -d. -f2)
+        if [ "$CAND_MAJOR" -eq 3 ] && [ "$CAND_MINOR" -ge 12 ]; then
+            PYTHON_BIN="$candidate"
+            SYSTEM_PY="$CAND_VERSION"
+            break
+        fi
+    fi
+done
+
+if [ -z "$PYTHON_BIN" ]; then
+    echo -e "${RED}Error: Python 3.12+ not found on this machine.${NC}"
+    echo -e "       Searched: python3.13, python3.12, python3.11, python3"
+    echo -e "       The project requires Python 3.12+."
     exit 1
 fi
-
-SYSTEM_PY=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-echo -e "  System Python: ${SYSTEM_PY}"
+echo -e "  System Python: ${SYSTEM_PY} ($PYTHON_BIN)"
 
 # If we have a venv, check version compatibility
 if [ "$REBUILD_VENV" = false ] && [ -f "${VENV_DIR}/bin/python3" ]; then
@@ -176,7 +190,7 @@ if [ "$REBUILD_VENV" = true ]; then
     fi
 
     rm -rf "$VENV_DIR"
-    python3 -m venv "$VENV_DIR"
+    "$PYTHON_BIN" -m venv "$VENV_DIR"
     "$VENV_DIR/bin/pip" install --upgrade pip wheel setuptools
     "$VENV_DIR/bin/pip" install --no-index --find-links "$WHEELS_DIR" \
         -r "${ROOT_DIR}/requirements.txt"
@@ -268,7 +282,7 @@ if [ "$INSTALL_DIR" != "${SCRIPT_DIR}/.." ]; then
             sed -i "s|${OLD_BUILD_PATH}|${VENV_DIR}|g" "${VENV_DIR}/bin/activate"
             # Fix the python symlink
             rm -f "${VENV_DIR}/bin/python"
-            ln -s "$(command -v python3)" "${VENV_DIR}/bin/python" 2>/dev/null || true
+            ln -s "$PYTHON_BIN" "${VENV_DIR}/bin/python" 2>/dev/null || true
             echo -e "  ${GREEN}✓${NC} venv paths updated to ${VENV_DIR}"
         else
             echo -e "  ${GREEN}✓${NC} venv paths already correct"
@@ -282,7 +296,6 @@ fi
 
 # ─── Make scripts executable ─────────────────────────────────────────────────
 chmod +x "${ROOT_DIR}/bin/"*.sh 2>/dev/null || true
-chmod +x "${ROOT_DIR}/scripts/"*.sh 2>/dev/null || true
 
 # ─── Prompt for systemd service install ──────────────────────────────────────
 if [ -z "$INSTALL_SERVICE" ]; then
@@ -338,7 +351,7 @@ echo -e "  ${GREEN}5. SSL certs:${NC}     ${ROOT_DIR}/etc/ssl/"
 echo -e "     - server.cer, server_key.pem, trust.cer, cert_pwd"
 echo -e "     - Generate self-signed: python generate_selfsign_cert.py etc/ssl serverAuth"
 echo ""
-echo -e "  See: scripts/OFFLINE_CONFIG_GUIDE.md for detailed instructions"
+echo -e "  See: bin/OFFLINE_CONFIG_GUIDE.md for detailed instructions"
 echo ""
 echo -e "${YELLOW}To start:${NC}"
 if [ "$INSTALL_SERVICE" = true ]; then

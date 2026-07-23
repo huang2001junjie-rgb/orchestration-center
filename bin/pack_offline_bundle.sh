@@ -68,19 +68,31 @@ echo ""
 # ─── Check prerequisites ─────────────────────────────────────────────────────
 echo -e "${YELLOW}Step 0: Checking prerequisites...${NC}"
 
-if ! command -v python3 &>/dev/null; then
-    echo -e "${RED}Error: python3 not found. Need Python 3.11+.${NC}"
-    exit 1
-fi
+# Auto-detect Python 3.12+ — try common binary names in order of preference
+PYTHON_BIN=""
+for candidate in python3.13 python3.12 python3.11 python3; do
+    if command -v "$candidate" &>/dev/null; then
+        CAND_VERSION=$("$candidate" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null)
+        CAND_MAJOR=$(echo "$CAND_VERSION" | cut -d. -f1)
+        CAND_MINOR=$(echo "$CAND_VERSION" | cut -d. -f2)
+        if [ "$CAND_MAJOR" -eq 3 ] && [ "$CAND_MINOR" -ge 12 ]; then
+            PYTHON_BIN="$candidate"
+            PY_VERSION="$CAND_VERSION"
+            break
+        fi
+    fi
+done
 
-PY_VERSION=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-PY_MAJOR=$(echo "$PY_VERSION" | cut -d. -f1)
-PY_MINOR=$(echo "$PY_VERSION" | cut -d. -f2)
-if [ "$PY_MAJOR" -lt 3 ] || { [ "$PY_MAJOR" -eq 3 ] && [ "$PY_MINOR" -lt 11 ]; }; then
-    echo -e "${RED}Error: Python ${PY_VERSION} found, need 3.11+${NC}"
+if [ -z "$PYTHON_BIN" ]; then
+    echo -e "${RED}Error: Python 3.12+ not found.${NC}"
+    echo -e "       Searched: python3.13, python3.12, python3.11, python3"
+    echo -e "       The project requires Python 3.12+."
+    echo -e "       Install it with:"
+    echo -e "         Ubuntu/Debian: sudo apt install python3.12"
+    echo -e "         Or use pyenv:  pyenv install 3.12 && pyenv local 3.12"
     exit 1
 fi
-echo -e "  ${GREEN}✓${NC} Python ${PY_VERSION}"
+echo -e "  ${GREEN}✓${NC} Python ${PY_VERSION} ($PYTHON_BIN)"
 
 if [ "$SKIP_FRONTEND" = false ]; then
     if ! command -v node &>/dev/null; then
@@ -144,7 +156,7 @@ echo ""
 echo -e "${YELLOW}Step 3: Building Python virtual environment...${NC}"
 
 VENV_DIR="${BUNDLE_DIR}/venv"
-python3 -m venv "$VENV_DIR"
+"$PYTHON_BIN" -m venv "$VENV_DIR"
 echo -e "  ${GREEN}✓${NC} venv created at $VENV_DIR"
 
 VENV_PIP="$VENV_DIR/bin/pip"
@@ -201,7 +213,7 @@ fi
 echo -e "${YELLOW}Step 5: Adding offline install script...${NC}"
 # The install script is already in scripts/ and was copied with the source
 # Just make sure it's executable
-chmod +x "${BUNDLE_DIR}/scripts/install_offline.sh" 2>/dev/null || true
+chmod +x "${BUNDLE_DIR}/bin/install_offline.sh" 2>/dev/null || true
 chmod +x "${BUNDLE_DIR}/bin/install_service.sh" 2>/dev/null || true
 chmod +x "${BUNDLE_DIR}/bin/start.sh" 2>/dev/null || true
 chmod +x "${BUNDLE_DIR}/bin/stop.sh" 2>/dev/null || true
@@ -221,7 +233,7 @@ cat > "$MANIFEST" << EOF
 
 Bundle created:    $(date -u '+%Y-%m-%d %H:%M:%S UTC')
 Created on host:   $(hostname)
-Python version:    $(python3 --version)
+Python version:    $("$PYTHON_BIN" --version)
 Node.js version:   $(node --version 2>/dev/null || echo 'N/A (frontend skipped)')
 npm version:       $(npm --version 2>/dev/null || echo 'N/A (frontend skipped)')
 
@@ -236,8 +248,8 @@ Contents:
 
 To install on the air-gapped machine:
   1. Extract: tar xzf orchestration-center-offline-bundle.tar.gz
-  2. Run:     ./scripts/install_offline.sh
-  3. Edit config files (see scripts/OFFLINE_CONFIG_GUIDE.md)
+  2. Run:     ./bin/install_offline.sh
+  3. Edit config files (see bin/OFFLINE_CONFIG_GUIDE.md)
   4. Start:   bin/start.sh  (or bin/install_service.sh install for systemd)
 
 EOF
@@ -270,8 +282,8 @@ echo ""
 echo -e "${YELLOW}Next steps:${NC}"
 echo "  1. Copy $TARBALL to the air-gapped machine (USB, SCP, etc.)"
 echo "  2. Extract:  tar xzf ${BUNDLE_NAME}-bundle.tar.gz"
-echo "  3. Install:  ./${BUNDLE_NAME}/scripts/install_offline.sh"
+echo "  3. Install:  ./${BUNDLE_NAME}/bin/install_offline.sh"
 echo "  4. Configure: edit files in etc/conf/ and common/config/"
-echo "     (see scripts/OFFLINE_CONFIG_GUIDE.md for details)"
+echo "     (see bin/OFFLINE_CONFIG_GUIDE.md for details)"
 echo "  5. Start:    bin/start.sh"
 echo ""

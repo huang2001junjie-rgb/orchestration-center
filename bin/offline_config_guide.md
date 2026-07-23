@@ -13,7 +13,7 @@ tar xzf orchestration-center-offline-bundle.tar.gz
 cd orchestration-center-offline
 
 # 2. Run the installer
-./scripts/install_offline.sh
+./bin/install_offline.sh
 
 # 3. Edit config files (this guide)
 # 4. Start the service
