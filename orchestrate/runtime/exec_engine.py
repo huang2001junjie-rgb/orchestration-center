@@ -126,6 +126,8 @@ class DynamicWorkflowEngine:
         self.a2at_client = None
         self._httpx_client: Optional[httpx.AsyncClient] = None
         self.execution_context_id = ""
+        self._comm_log_handler_id = None
+        self._comm_log_path = None
         self._auth_interceptors: Dict[str, List[Any]] = {}
         self._task_stubs: Dict[str, str] = {}
         self._setup_agent_auth()
@@ -240,9 +242,53 @@ class DynamicWorkflowEngine:
             except Exception as e:
                 logger.error(f"Failed to push event: {e}")
 
+    def _init_comm_logger(self):
+        """Initialize a dedicated communication log file for this execution."""
+        from datetime import datetime
+        comm_log_dir = Path(__file__).resolve().parent.parent.parent / "log" / "agent_comm"
+        comm_log_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        short_id = self.execution_context_id[:8] if self.execution_context_id else "noctx"
+        log_file = comm_log_dir / f"comm_{short_id}_{timestamp}.log"
+        self._comm_log_handler_id = logger.add(
+            log_file,
+            format="{message}",
+            level="INFO",
+            filter=lambda record: record["extra"].get("comm") is True,
+            enqueue=True,
+            encoding="utf-8",
+        )
+        self._comm_log_path = str(log_file)
+        logger.info(f"Communication log initialized: {self._comm_log_path}")
+
+    def _comm_log(self, message: str):
+        """Write a multi-line message to the communication log."""
+        from datetime import datetime
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        logger.bind(comm=True).info(f"[{ts}] {message}")
+
+    def _close_comm_logger(self):
+        """Remove the communication log sink to prevent handler leakage."""
+        if self._comm_log_handler_id is not None:
+            try:
+                logger.remove(self._comm_log_handler_id)
+            except Exception:
+                pass
+            self._comm_log_handler_id = None
+
     async def run(self):
         self.execution_context_id = str(uuid.uuid4())
         logger.info(f"Starting PSOP workflow, total {len(self.workflow.steps)} steps, context_id={self.execution_context_id}")
+        self._init_comm_logger()
+        self._comm_log("=" * 68)
+        self._comm_log(f" WORKFLOW EXECUTION STARTED")
+        self._comm_log(f" Context ID: {self.execution_context_id}")
+        self._comm_log(f" PSOP: {self.workflow.name} (ID: {self.workflow.id})")
+        self._comm_log(f" Total Steps: {len(self.workflow.steps)}")
+        self._comm_log(f" Runtime Intent: {self.runtime_intent or '(not specified)'}")
+        self._comm_log(f" Language: {self.lang}")
+        self._comm_log(f" Log File: {self._comm_log_path}")
+        self._comm_log("=" * 68)
         pending = deque([i for i, s in enumerate(self.workflow.steps) if s.layer == 0 and not self._get_step_predecessors(s.name)])
         executed = set()
         defer_count = {}
@@ -267,14 +313,21 @@ class DynamicWorkflowEngine:
                 self.current_step_idx = idx
                 current_step = self.workflow.steps[idx]
                 logger.info(f"--- Executing step: {current_step.name} ---")
+                self._comm_log("┌── STEP START: {} (#{})".format(current_step.name, idx))
+                self._comm_log("│   Type: {}".format(current_step.type.value))
+                self._comm_log("│   Layer: {}".format(current_step.layer))
+                self._comm_log("│   Subtasks: {}".format(len(current_step.subtasks)))
+                self._comm_log("│   Context From: {}".format(current_step.context_from or 'auto'))
 
                 step_result, success = await self._execute_subtasks(current_step)
                 if not success:
                     logger.error(
                         f"Step {current_step.name} execution failed, stopping workflow.")
                     self._record_stop_event("Task execution failed", step_result)
+                    self._comm_log("└── STEP END: {} (FAILED - stopping workflow)".format(current_step.name))
                     break
                 self.step_outputs[current_step.name] = step_result
+                self._comm_log("└── STEP END: {} (SUCCESS)".format(current_step.name))
 
                 next_indices = await self._determine_next_steps(current_step, step_result)
                 for nxt in reversed(next_indices):
@@ -285,6 +338,12 @@ class DynamicWorkflowEngine:
             raise
         finally:
             await self._close_httpx_client()
+            self._comm_log("=" * 68)
+            self._comm_log(f" WORKFLOW EXECUTION COMPLETED")
+            self._comm_log(f" Context ID: {self.execution_context_id}")
+            self._comm_log(f" Steps Executed: {len(executed)}")
+            self._comm_log("=" * 68)
+            self._close_comm_logger()
 
         return self.execution_history
 
@@ -418,6 +477,11 @@ class DynamicWorkflowEngine:
                     if prompt_result.success and prompt_result.prompt_text:
                         task_t_metadata = prompt_result.prompt_text
                         logger.info(f"[A2AT] Generated TASK-T prompt for agent '{agent_name}', will set in metadata")
+                        self._comm_log("│   │   [TASK-T] Generated prompt for {}:".format(agent_name))
+                        prompt_preview = task_t_metadata[:1000] if task_t_metadata else ""
+                        if len(task_t_metadata) > 1000 if task_t_metadata else False:
+                            prompt_preview += "\n... (truncated)"
+                        self._comm_log("│   │   " + prompt_preview.replace("\n", "\n│   │   "))
                     else:
                         failure = prompt_result.failure
                         if failure:
@@ -476,6 +540,12 @@ class DynamicWorkflowEngine:
                 "agent": agent_name,
                 "request": req_payload
             })
+            self._comm_log("│   │   >>> SEND → Agent: {}".format(agent_name))
+            self._comm_log("│   │       URL: {}".format(full_url))
+            self._comm_log("│   │       Protocol: {} | Streaming: {}".format(proto, streaming))
+            self._comm_log("│   │       TASK-T URI: {}".format(task_t_uri or 'N/A'))
+            self._comm_log("│   │       Message Text:")
+            self._comm_log("│   │       " + task_text.replace("\n", "\n│   │       "))
             response_text = None
             last_response = None
             last_task_result = None
@@ -540,6 +610,12 @@ class DynamicWorkflowEngine:
                                 response_text = (response_text or "") + part.text
 
             if response_text is not None:
+                self._comm_log("│   │   <<< RECV ← Agent: {}".format(agent_name))
+                resp_preview = response_text[:2000]
+                if len(response_text) > 2000:
+                    resp_preview += "\n... (truncated, total {} chars)".format(len(response_text))
+                self._comm_log("│   │       Response Text:")
+                self._comm_log("│   │       " + resp_preview.replace("\n", "\n│   │       "))
                 return response_text, last_task_result, last_metadata_dict
             elif last_response is not None:
                 return str(last_response), last_task_result, last_metadata_dict
@@ -607,6 +683,8 @@ class DynamicWorkflowEngine:
                 return None
 
         logger.info(f"Processing negotiation from agent '{agent_name}': {negotiation_text[:150]}...")
+        self._comm_log("│   *** NEGOTIATION from {}".format(agent_name))
+        self._comm_log("│       Concern: {}".format(negotiation_text[:500]))
 
         # Step 1: mechanically forward to predecessor agents.
         # Only ask direct DAG predecessors; never cross-layer.
@@ -805,11 +883,20 @@ class DynamicWorkflowEngine:
                 )
 
                 logger.info(f"Forwarding to predecessor '{pred_agent}' (step '{pred_name}')")
+                self._comm_log("│   │   >>> FORWARD → Predecessor: {} (Step: {})".format(pred_agent, pred_name))
+                self._comm_log("│   │       Forward Message:")
+                self._comm_log("│   │       " + forward_msg[:1500].replace("\n", "\n│   │       "))
                 try:
                     response, _, _ = await self._send_message_internal(pred_agent, forward_msg)
                     if response:
                         collected[pred_agent] = response
                         logger.info(f"Got response from '{pred_agent}' ({len(response)} chars)")
+                        self._comm_log("│   │   <<< RECV ← Predecessor: {}".format(pred_agent))
+                        self._comm_log("│   │       Response: {} chars".format(len(response)))
+                        resp_preview = response[:1000]
+                        if len(response) > 1000:
+                            resp_preview += "\n... (truncated)"
+                        self._comm_log("│   │       " + resp_preview.replace("\n", "\n│   │       "))
                     else:
                         logger.warning(f"Empty response from '{pred_agent}'")
                 except Exception as e:
@@ -878,6 +965,8 @@ Do NOT add any prefix markers like "Clarification:". {lang_hint}"""
             clarification = clarification.strip() if clarification else ""
             if clarification:
                 logger.info(f"Generated negotiation clarification for '{agent_name}': {clarification[:150]}...")
+                self._comm_log("│   *** CLARIFICATION GENERATED for {}:".format(agent_name))
+                self._comm_log("│       {}".format(clarification[:500]))
                 return clarification
         except Exception as e:
             logger.error(f"LLM clarification failed: {e}")
@@ -903,12 +992,23 @@ Do NOT add any prefix markers like "Clarification:". {lang_hint}"""
     async def _execute_subtasks(self, step: Step) -> tuple[Dict[str, Any], bool]:
         results = {}
         context_message = self._build_context_for_step(step)
+        if context_message:
+            self._comm_log("│   Context Built for Step: {}".format(step.name))
+            context_preview = context_message[:2000]
+            if len(context_message) > 2000:
+                context_preview += "\n... (truncated, total {} chars)".format(len(context_message))
+            self._comm_log("│   --- Context Content ---")
+            self._comm_log("│   " + context_preview.replace("\n", "\n│   "))
+            self._comm_log("│   --- End Context ---")
 
         async def execute_single_task(task: Task) -> tuple[str, str, bool]:
             try:
                 logger.info(f"   > Calling Agent: {task.agent}, Skill: {task.skill}, Desc: {task.description}")
                 task_message = self._build_task_message(task, context_message)
+                self._comm_log("│   ├─ TASK: {}".format(task.description))
+                self._comm_log("│   │   Agent: {} | Skill: {}".format(task.agent, task.skill))
                 raw_output = await self.send_message_to_agent(task.agent, task_message)
+                self._comm_log("│   │   Result: {} chars".format(len(raw_output) if raw_output else 0))
                 task.status = TaskStatus.SUCCESS
                 self._push_psop_update()
                 self.execution_history.append({
@@ -1084,6 +1184,9 @@ Step type: {current_step.type.value}
                 logger.error(f"LLM returned empty decision for step '{current_step.name}', defaulting to termination.")
                 return "end"
             logger.info(f"LLM route decision for step '{current_step.name}': raw='{decision}', conditions={next_conditions}")
+            self._comm_log("│   +++ ROUTE DECISION: {}".format(current_step.name))
+            self._comm_log("│       LLM Output: {}".format(decision))
+            self._comm_log("│       Conditions: {}".format(next_conditions))
             if decision in ["end", "retry"]:
                 return decision
             allowed_next = [jc.step for jc in (current_step.next or [])]
